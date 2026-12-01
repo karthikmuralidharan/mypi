@@ -17,7 +17,8 @@ config/                     declarative pi setup
   AGENTS.md                   global agent instructions
   npm/package{,-lock}.json    exact pins for all 26 pi extensions
   extensions/                 config for installed extensions
-extensions/                 pi extensions I write myself (empty for now)
+extensions/                 pi extensions I write myself
+  shadow-review/              local, advisory code reviewer
 skills/                     the 7 skills I authored
 manifests/
   my-skills.txt               allowlist: my skills vs plugin skills
@@ -69,6 +70,18 @@ See `docs/CHANGELOG.md` for the retired approaches: the always-on
 `@aliou/pi-ts-aperture` extension, the `aperture` launcher binary, and the
 bedrock endpoint-override env var.
 
+## Local code review
+
+The Karpathy guidance lives in `config/AGENTS.md`. The original Karpathy
+extension is disabled. `shadow-review` provides local, non-blocking feedback
+for large code writes and broad edits. Toggle it with `/shadow-review`.
+
+The default review endpoint is oMLX at `http://127.0.0.1:8000/v1`, using
+`Inkling-2-Mini-oQ4e-mtp`. Set `shadowReview` in `config/settings.json` to use
+another local OpenAI-compatible endpoint and model. Model weights and the oMLX
+server are not included in this repo. See `extensions/shadow-review/README.md`
+for configuration and test details.
+
 ## Capture changes back
 
 After changing anything through pi's UI (adding a package, switching models,
@@ -79,6 +92,10 @@ editing a skill):
 git diff          # review — sync.sh only reads config, never data
 git commit -am "add pi-lens, bump default model"
 ```
+
+Directory extensions, including `shadow-review`, are maintained in this repo.
+`sync.sh` does not copy them from the live Pi directory. `bootstrap.sh` installs
+their runtime files from the repo.
 
 ## What is deliberately absent
 

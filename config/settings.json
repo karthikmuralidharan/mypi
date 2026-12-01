@@ -2,6 +2,11 @@
   "lastChangelogVersion": "1.6.0",
   "defaultProvider": "openai",
   "defaultModel": "gpt-6.1-terra",
+  "shadowReview": {
+    "baseUrl": "http://127.0.0.1:8000/v1",
+    "model": "Inkling-2-Mini-oQ4e-mtp",
+    "reasoningEffort": "low"
+  },
   "packages": [
     "npm:pi-rtk-optimizer",
     "npm:@plannotator/pi-extension",
@@ -10,7 +15,10 @@
     "npm:@upstash/context7-pi",
     "npm:pi-lens",
     "git:github.com/pasky/chrome-cdp-skill@v1.0.2",
-    "npm:pi-karpathy-guidelines",
+    {
+      "source": "npm:pi-karpathy-guidelines",
+      "extensions": []
+    },
     "npm:pi-autoresearch",
     "npm:@juicesharp/rpiv-advisor",
     "npm:@juicesharp/rpiv-i18n",
