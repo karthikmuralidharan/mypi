@@ -95,6 +95,8 @@ test("OpenAI-compatible server sends and reads chat completions", async () => {
   assert.equal(captured?.redirect, "error");
   assert.equal("options" in captured!.request, false);
   const prompt = (captured!.request.messages as Array<{ content: string }>)[0].content;
+  assert.match(prompt, /against the Coding Guidelines/);
+  assert.doesNotMatch(prompt, /Karpathy/);
   for (const category of ["readability", "simplicity", "composability", "testability"]) assert.match(prompt, new RegExp(category));
 });
 

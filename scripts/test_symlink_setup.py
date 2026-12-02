@@ -199,6 +199,13 @@ class StowSetupTests(unittest.TestCase):
         self.assertEqual(json.loads((self.agent / "npm/package.json").read_text()), {})
 
 
+class GuidelinesConfigTests(unittest.TestCase):
+    def test_global_instructions_use_the_coding_guidelines_heading(self):
+        instructions = (SOURCE / "config/AGENTS.md").read_text()
+        self.assertIn("## Coding Guidelines\n", instructions)
+        self.assertNotIn("## Karpathy Coding Guidelines\n", instructions)
+
+
 class BrowserConfigTests(unittest.TestCase):
     def test_agent_browser_replaces_chrome_cdp_discovery(self):
         settings = json.loads((SOURCE / "config/settings.json").read_text())

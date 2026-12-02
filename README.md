@@ -82,7 +82,7 @@ skill is retained in the repo, but it is not installed or enabled.
 
 ## Local code review
 
-The Karpathy guidance lives in `config/AGENTS.md`. The original Karpathy
+The Coding Guidelines live in `config/AGENTS.md`. The original Karpathy
 extension is disabled. `shadow-review` provides local, non-blocking feedback
 for source-code writes and edits. Toggle it with `/shadow-review`.
 

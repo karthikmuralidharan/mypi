@@ -5,7 +5,7 @@ roughly 80% strictness: short sentences, one idea per sentence, active voice,
 plain words. This applies to prose and explanations — not to code, tool names,
 identifiers, or literal output, where accuracy wins.
 
-## Karpathy Coding Guidelines
+## Coding Guidelines
 
 You MUST follow these behavioral guidelines in all code generation, review, and refactoring tasks.
 
