@@ -189,6 +189,15 @@ def previous_entry(mid, have):
     return matches[0] if len(matches) == 1 else None
 
 
+def deploy_models():
+    """Copy the model config unless the live path already links to it."""
+    if LIVE.exists() and LIVE.samefile(MODELS_JSON):
+        print(f"already linked: {LIVE}")
+        return
+    shutil.copy2(MODELS_JSON, LIVE)
+    print(f"deployed to {LIVE}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true",
@@ -299,8 +308,7 @@ def main():
     if not (added or updated or removed):
         print("\nnothing to write")
         if a.deploy:
-            shutil.copy2(MODELS_JSON, LIVE)
-            print(f"deployed to {LIVE}")
+            deploy_models()
         return 0
 
     text = json.dumps(doc, indent=2) + "\n"
@@ -312,8 +320,7 @@ def main():
     MODELS_JSON.write_text(text)
     print(f"\nwrote {MODELS_JSON.relative_to(REPO)}")
     if a.deploy:
-        shutil.copy2(MODELS_JSON, LIVE)
-        print(f"deployed to {LIVE}")
+        deploy_models()
     else:
         print("review with: git diff config/models.json")
     return 0

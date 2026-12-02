@@ -31,22 +31,26 @@ sync.sh                     machine -> repo   (capture)
 ## Restore onto a fresh machine
 
 ```bash
-brew install pi-coding-agent jq   # prerequisites
+brew install pi-coding-agent jq stow   # prerequisites
 git clone git@github.com:karthikmuralidharan/mypi.git
 cd mypi && ./bootstrap.sh
 ```
 
-`bootstrap.sh` is idempotent and backs up anything it would overwrite to
-`*.pre-bootstrap`. It:
+`bootstrap.sh` uses GNU Stow to link repo-owned configuration, extensions, and
+authored skills into Pi. It puts `loop` in `~/.agents/skills/` and the other
+authored skills in `~/.pi/agent/skills/`. Extension runtime files are linked
+individually to exclude development files. Pi's npm manifests and shell files
+are copied. Credentials, sessions, caches, and installed packages stay local.
 
-1. writes `config/` into `~/.pi/agent/`
-2. installs `loop` in `~/.agents/skills/` for Pi and other agents. It installs
-   the other authored skills in `~/.pi/agent/skills/`.
-3. installs the packages in `settings.json`. Pi uses the resource filters in
-   that file to decide which extensions and skills to load.
-4. re-clones the third-party skills recorded in `manifests/agents-skill-lock.json`
+Stow refuses conflicts by default. To preserve existing live files, run
+`./bootstrap.sh --adopt`. This backs them up, then imports their contents into
+the repo. Review the repo diff before committing. Extension and skill backups
+stay outside the directories Pi scans.
 
-Flags: `--config` for config only (skip installs), `--force` to skip backups.
+Flags: `--config` skips package installs; `--links-only` only stows Pi paths;
+`--force` replaces conflicts without backups. Do not combine `--force` and
+`--adopt`. Moving the repo breaks existing links. Inspect conflicts before you
+replace them. Run `/reload` in Pi after changing the links.
 
 Three things it cannot do for you, and it says so on exit: sign in, re-trust
 directories, and restore memory.
@@ -70,11 +74,17 @@ See `docs/CHANGELOG.md` for the retired approaches: the always-on
 `@aliou/pi-ts-aperture` extension, the `aperture` launcher binary, and the
 bedrock endpoint-override env var.
 
+## Browser automation
+
+Use the bundled `agent-browser` skill for browser work and recordings. The
+Chrome CDP package is not installed by this setup. The old Drive-specific CDP
+skill is retained in the repo, but it is not installed or enabled.
+
 ## Local code review
 
 The Karpathy guidance lives in `config/AGENTS.md`. The original Karpathy
 extension is disabled. `shadow-review` provides local, non-blocking feedback
-for large code writes and broad edits. Toggle it with `/shadow-review`.
+for source-code writes and edits. Toggle it with `/shadow-review`.
 
 The default review endpoint is oMLX at `http://127.0.0.1:8000/v1`, using
 `Inkling-2-Mini-oQ4e-mtp`. Set `shadowReview` in `config/settings.json` to use
@@ -93,9 +103,10 @@ git diff          # review — sync.sh only reads config, never data
 git commit -am "add pi-lens, bump default model"
 ```
 
-Directory extensions, including `shadow-review`, are maintained in this repo.
-`sync.sh` does not copy them from the live Pi directory. `bootstrap.sh` installs
-their runtime files from the repo.
+Linked files change the repo directly. `sync.sh` skips links to the same repo
+files. For a partially stowed skill, it skips the directory to protect repo
+changes. Copy any new live-only files into the repo yourself. Directory
+extensions, including `shadow-review`, are maintained in the repo.
 
 ## What is deliberately absent
 

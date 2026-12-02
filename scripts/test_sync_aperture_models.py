@@ -42,6 +42,20 @@ class TerraConfigTests(unittest.TestCase):
         self.assertTrue(refreshed["reasoning"])
 
 
+class SolConfigTests(unittest.TestCase):
+    def test_sol_declares_the_responses_thinking_levels(self):
+        config = json.loads((Path(__file__).resolve().parent.parent / "config/models.json").read_text())
+        model = next(m for m in config["providers"]["openai"]["models"]
+                     if m["id"] == "gpt-6.2-sol")
+        self.assertTrue(model.get("reasoning"))
+        self.assertEqual(model.get("thinkingLevelMap"), {
+            "off": None, "minimal": None, "low": "low", "medium": "medium",
+            "high": "high", "xhigh": "xhigh", "max": "max"})
+        refreshed = sync.build_entry({"id": model["id"]}, model)
+        self.assertTrue(refreshed["reasoning"])
+        self.assertEqual(refreshed["thinkingLevelMap"], model["thinkingLevelMap"])
+
+
 class SyncTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -107,6 +121,19 @@ class SyncTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("anthropic", output)
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_deploy_accepts_a_live_symlink_to_the_repo_file(self):
+        live = self.path.parent / "live-models.json"
+        live.symlink_to(self.path)
+        with patch.object(sync, "LIVE", live):
+            rc, output = self.run_sync("--deploy")
+            self.assertEqual(rc, 0)
+            self.assertIn("already linked", output)
+            rc, output = self.run_sync("--deploy")
+            self.assertEqual(rc, 0)
+            self.assertIn("already linked", output)
+        self.assertTrue(live.is_symlink())
+        self.assertEqual(json.loads(live.read_text()), json.loads(self.path.read_text()))
 
     def test_versioned_bedrock_alias_preserves_explicit_false(self):
         entry = {"id": "us.anthropic.claude-haiku-4-5-20251001-v1:0",

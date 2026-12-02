@@ -2,11 +2,13 @@
 # bootstrap.sh — restore this pi configuration onto a machine.
 #
 # Idempotent. Restores CONFIG ONLY — it never writes memory or session data.
-# Existing files are backed up to *.pre-bootstrap unless --force is passed.
+# GNU Stow links repo-owned Pi files, extensions, and skills.
 #
-#   ./bootstrap.sh              # full restore
-#   ./bootstrap.sh --config     # config files only, skip `pi install`
-#   ./bootstrap.sh --force      # overwrite without backups
+#   ./bootstrap.sh                # full restore
+#   ./bootstrap.sh --config       # config files only, skip `pi install`
+#   ./bootstrap.sh --links-only   # only stow repo-owned Pi paths
+#   ./bootstrap.sh --adopt        # back up and import conflicting live files
+#   ./bootstrap.sh --force        # replace conflicting live paths without backup
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,17 +16,27 @@ A="$HOME/.pi/agent"
 AGENTS_HOME="$HOME/.agents"
 FISH_CONFD="$HOME/.config/fish/conf.d"
 FORCE=0
+ADOPT=0
 CONFIG_ONLY=0
+LINKS_ONLY=0
 for arg in "$@"; do
   case "$arg" in
   --force) FORCE=1 ;;
+  --adopt) ADOPT=1 ;;
   --config) CONFIG_ONLY=1 ;;
+  --links-only) LINKS_ONLY=1; CONFIG_ONLY=1 ;;
   *)
     echo "unknown flag: $arg" >&2
     exit 2
     ;;
   esac
 done
+if [[ $FORCE -eq 1 && $ADOPT -eq 1 ]]; then
+  echo "error: --force and --adopt cannot be combined" >&2
+  exit 2
+fi
+STOW_MODE=()
+[[ $ADOPT -eq 1 ]] && STOW_MODE+=(--adopt)
 
 need() { command -v "$1" >/dev/null 2>&1 || {
   echo "error: '$1' is required but not installed" >&2
@@ -33,11 +45,40 @@ need() { command -v "$1" >/dev/null 2>&1 || {
 need pi
 need jq
 need git
+need stow
 
-# install <src> <dest> — copy with a one-time backup of any existing file
+# Back up live paths before Stow adopts them. Backups must not be discoverable
+# as extensions or skills. --force instead removes the conflicting target.
+prepare_path() {
+  local src="$1" dest="$2" backup="$3" candidate n=1
+  [[ -e "$dest" || -L "$dest" ]] || return 0
+  [[ -e "$src" && "$dest" -ef "$src" ]] && return 0
+  if [[ $FORCE -eq 1 ]]; then
+    rm -rf "$dest"
+  elif [[ $ADOPT -eq 1 ]]; then
+    candidate="$backup"
+    while [[ -e "$candidate" || -L "$candidate" ]]; do
+      candidate="$backup.$n"
+      ((n += 1))
+    done
+    mkdir -p "$(dirname "$candidate")"
+    cp -R "$dest" "$candidate"
+    echo "    backed up $dest -> $candidate"
+    # An identical directory can be folded into a Stow directory link.
+    if [[ -d "$src" && -d "$dest" && ! -L "$dest" ]] && diff -qr "$src" "$dest" >/dev/null 2>&1; then
+      rm -rf "$dest"
+    fi
+  fi
+}
+
+# Copy npm and shell files that are maintained outside the repo.
 install_file() {
   local src="$1" dest="$2"
   mkdir -p "$(dirname "$dest")"
+  if [[ -e "$dest" && "$src" -ef "$dest" ]]; then
+    echo "    $dest (already linked)"
+    return
+  fi
   if [[ -e "$dest" && $FORCE -eq 0 && ! -e "$dest.pre-bootstrap" ]]; then
     cp "$dest" "$dest.pre-bootstrap"
     echo "    backed up $(basename "$dest") -> $(basename "$dest").pre-bootstrap"
@@ -47,10 +88,21 @@ install_file() {
 }
 
 echo "==> config -> $A"
-for f in settings.json models.json mcp.json AGENTS.md pi-fff.json; do
-  install_file "$REPO/config/$f" "$A/$f"
-done
+mkdir -p "$A"
+CONFIG_STOW=(--no-folding '--ignore=^npm(/|$)' '--ignore=^fish(/|$)' '--ignore=^launchagents(/|$)')
+if [[ $ADOPT -eq 1 || $FORCE -eq 1 ]] && ! stow --simulate --dir="$REPO" --target="$A" "${CONFIG_STOW[@]}" config >/dev/null 2>&1; then
+  if [[ $ADOPT -eq 1 ]]; then
+    stow --simulate --adopt --dir="$REPO" --target="$A" "${CONFIG_STOW[@]}" config
+  fi
+  for f in settings.json models.json mcp.json AGENTS.md pi-fff.json; do
+    prepare_path "$REPO/config/$f" "$A/$f" "$A/$f.pre-bootstrap"
+  done
+  prepare_path "$REPO/config/extensions/pi-rtk-optimizer/config.json" \
+    "$A/extensions/pi-rtk-optimizer/config.json" "$A/extensions/pi-rtk-optimizer/config.json.pre-bootstrap"
+fi
+stow --dir="$REPO" --target="$A" "${CONFIG_STOW[@]}" "${STOW_MODE[@]+"${STOW_MODE[@]}"}" config
 
+if [[ $LINKS_ONLY -eq 0 ]]; then
 echo "==> shell integration"
 if command -v fish >/dev/null 2>&1; then
   [[ -f "$REPO/config/fish/pi-fff-mode.fish" ]] &&
@@ -79,43 +131,26 @@ fi
 
 install_file "$REPO/config/npm/package.json" "$A/npm/package.json"
 install_file "$REPO/config/npm/package-lock.json" "$A/npm/package-lock.json"
-
-echo "==> extension config"
-[[ -f "$REPO/config/extensions/pi-rtk-optimizer/config.json" ]] &&
-  install_file "$REPO/config/extensions/pi-rtk-optimizer/config.json" \
-    "$A/extensions/pi-rtk-optimizer/config.json"
+fi
 
 echo "==> my extensions"
+mkdir -p "$A/extensions"
+EXT_STOW=(--no-folding '--ignore=(^|/)(node_modules|fixtures)(/|$)' '--ignore=(^|/)(package[^/]*\.json|bun\.lock|tsconfig\.json|smoke\.ts|[^/]*\.test\.ts)$')
 shopt -s nullglob
-for f in "$REPO"/extensions/*.ts "$REPO"/extensions/*.js; do
-  install_file "$f" "$A/extensions/$(basename "$f")"
-done
-# Directory extensions (pi loads extensions/<name>/index.ts). Install RUNTIME
-# files only: node_modules is a dev-only type dependency, and the test files
-# import bun:test which pi cannot resolve — neither belongs in the live dir.
-for d in "$REPO"/extensions/*/; do
-  name="$(basename "$d")"
-  [[ -f "$d/index.ts" ]] || continue
-  dest="$A/extensions/$name"
-  # Backups live OUTSIDE $A/extensions/, never as a sibling directory in it:
-  # pi's extension loader treats any subdirectory there with an index.ts as
-  # a loadable extension regardless of its name, so a same-named
-  # ".pre-bootstrap" sibling used to get loaded too and duplicate-register
-  # every tool the real extension already registered.
-  backup="$A/extensions-pre-bootstrap/$name"
-  if [[ -e "$dest" && $FORCE -eq 0 && ! -e "$backup" ]]; then
-    mkdir -p "$(dirname "$backup")"
-    cp -R "$dest" "$backup"
-    echo "    backed up $name -> extensions-pre-bootstrap/$name"
+if [[ $ADOPT -eq 1 || $FORCE -eq 1 ]] && ! stow --simulate --dir="$REPO" --target="$A/extensions" "${EXT_STOW[@]}" extensions >/dev/null 2>&1; then
+  if [[ $ADOPT -eq 1 ]]; then
+    stow --simulate --adopt --dir="$REPO" --target="$A/extensions" "${EXT_STOW[@]}" extensions
   fi
-  rm -rf "$dest"
-  mkdir -p "$dest"
-  (cd "$d" && tar cf - \
-    --exclude node_modules --exclude '*.test.ts' --exclude smoke.ts \
-    --exclude fixtures --exclude tsconfig.json --exclude 'package*.json' .) |
-    (cd "$dest" && tar xf -)
-  echo "    $dest/ (directory extension, runtime files only)"
-done
+  for f in "$REPO"/extensions/*.ts "$REPO"/extensions/*.js; do
+    prepare_path "$f" "$A/extensions/$(basename "$f")" "$A/extensions-pre-bootstrap/$(basename "$f")"
+  done
+  for d in "$REPO"/extensions/*/; do
+    [[ -f "$d/index.ts" ]] || continue
+    name="$(basename "$d")"
+    prepare_path "$d" "$A/extensions/$name" "$A/extensions-pre-bootstrap/$name"
+  done
+fi
+stow --dir="$REPO" --target="$A/extensions" "${EXT_STOW[@]}" "${STOW_MODE[@]+"${STOW_MODE[@]}"}" extensions
 shopt -u nullglob
 
 # Debug adapters for the vendored dap extension. Idempotent; skipped with
@@ -126,32 +161,59 @@ if [[ $CONFIG_ONLY -eq 0 && -x "$REPO/scripts/install-dap-adapters.sh" ]]; then
 fi
 
 echo "==> my skills"
+PI_SKILLS=()
+SHARED_SKILLS=()
 while read -r s; do
   [[ -z "$s" || "$s" == \#* ]] && continue
-  skills_dir="$A/skills"
-  if [[ "$s" == shared:* ]]; then
-    s="${s#shared:}"
-    skills_dir="$AGENTS_HOME/skills"
-  fi
-  [[ -n "$s" && -d "$REPO/skills/$s" ]] || continue
-  dest="$skills_dir/$s"
-  rm -rf "$dest"
-  mkdir -p "$skills_dir"
-  cp -R "$REPO/skills/$s" "$dest"
-  echo "    $dest"
+  group=pi
+  if [[ "$s" == shared:* ]]; then s="${s#shared:}"; group=shared; fi
+  [[ "$s" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "error: invalid skill name: $s" >&2; exit 1; }
+  [[ -d "$REPO/skills/$s" ]] || continue
+  if [[ "$group" == shared ]]; then SHARED_SKILLS+=("$s"); else PI_SKILLS+=("$s"); fi
+done <"$REPO/manifests/my-skills.txt"
 
+stow_skills() {
+  local target="$1"; shift
+  local selected=("$@") ignored=('--ignore=(^|/)(__pycache__|\.pytest_cache)(/|$)' '--ignore=(^|/)[^/]*\.py[co]$') dir name item include
+  [[ ${#selected[@]} -gt 0 ]] || return 0
+  mkdir -p "$target"
+  for dir in "$REPO"/skills/*/; do
+    [[ -d "$dir" ]] || continue
+    name="$(basename "$dir")"
+    [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "error: invalid skill directory: $name" >&2; return 1; }
+    include=0
+    for item in "${selected[@]}"; do [[ "$name" == "$item" ]] && include=1; done
+    [[ $include -eq 1 ]] || ignored+=("--ignore=^$name(/|$)")
+  done
+  if [[ $ADOPT -eq 1 || $FORCE -eq 1 ]] && ! stow --simulate --dir="$REPO" --target="$target" "${ignored[@]+"${ignored[@]}"}" skills >/dev/null 2>&1; then
+    if [[ $ADOPT -eq 1 ]]; then
+      stow --simulate --adopt --dir="$REPO" --target="$target" "${ignored[@]+"${ignored[@]}"}" skills
+    fi
+    for item in "${selected[@]}"; do
+      prepare_path "$REPO/skills/$item" "$target/$item" "$(dirname "$target")/skills-pre-bootstrap/$item"
+    done
+  fi
+  stow --dir="$REPO" --target="$target" "${ignored[@]+"${ignored[@]}"}" "${STOW_MODE[@]+"${STOW_MODE[@]}"}" skills
+}
+stow_skills "$A/skills" "${PI_SKILLS[@]+"${PI_SKILLS[@]}"}"
+stow_skills "$AGENTS_HOME/skills" "${SHARED_SKILLS[@]+"${SHARED_SKILLS[@]}"}"
+for s in "${SHARED_SKILLS[@]+"${SHARED_SKILLS[@]}"}"; do
   legacy="$A/skills/$s"
-  if [[ "$skills_dir" == "$AGENTS_HOME/skills" && ( -e "$legacy" || -L "$legacy" ) ]]; then
+  if [[ -e "$legacy" || -L "$legacy" ]]; then
     mkdir -p "$A/backups"
     backup="$(mktemp -d "$A/backups/shared-skill.XXXXXXXX")"
     mv "$legacy" "$backup/"
     echo "    backed up the old Pi copy to $backup/$s"
   fi
-done <"$REPO/manifests/my-skills.txt"
+done
 
 if [[ $CONFIG_ONLY -eq 1 ]]; then
   echo
-  echo "Config restored (--config). Skipped package installs."
+  if [[ $LINKS_ONLY -eq 1 ]]; then
+    echo "Repo-owned Pi paths stowed. Other setup was skipped."
+  else
+    echo "Config restored (--config). Skipped package installs."
+  fi
   exit 0
 fi
 

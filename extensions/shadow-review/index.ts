@@ -25,6 +25,7 @@ function formatReview(review: Review): string {
 export default function shadowReview(pi: ExtensionAPI) {
   let enabled = true;
   const reviews = new Map<string, string>();
+  const nestedReviews = new Map<string, string[]>();
 
   for (const name of ["shadow-review", "karpathy-review", "karpathy-inkling"]) {
     pi.registerCommand(name, {
@@ -54,9 +55,18 @@ export default function shadowReview(pi: ExtensionAPI) {
   pi.on("tool_result", async (event) => {
     const review = reviews.get(event.toolCallId);
     reviews.delete(event.toolCallId);
-    if (!review) return;
-    return { content: [...event.content, { type: "text", text: review }] };
+    const findings = [...(review ? [review] : []), ...(nestedReviews.get(event.toolCallId) ?? [])];
+    nestedReviews.delete(event.toolCallId);
+    if (!findings.length) return;
+    if (event.parentToolCallId) {
+      nestedReviews.set(event.parentToolCallId, [...(nestedReviews.get(event.parentToolCallId) ?? []), ...findings]);
+      return;
+    }
+    return {
+      content: [...event.content, ...findings.map((text) => ({ type: "text" as const, text }))],
+      ...(event.structuredContent === undefined ? {} : { structuredContent: event.structuredContent }),
+    };
   });
 
-  pi.on("turn_end", async () => { reviews.clear(); });
+  pi.on("turn_end", async () => { reviews.clear(); nestedReviews.clear(); });
 }

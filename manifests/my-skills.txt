@@ -1,9 +1,9 @@
 # Skills I author and manage with sync.sh and bootstrap.sh.
 # Plain names install in ~/.pi/agent/skills/.
 # Names with the shared: prefix install in ~/.agents/skills/.
+agent-browser
 atlassian-rest-cli
 ce-rigor
-chrome-cdp-drive-sync
 eng-loop-jira-gh-sync-tooling
 graphify
 shared:loop

@@ -344,6 +344,16 @@
         {
           "id": "gpt-6.2-sol",
           "name": "GPT-6.2 Sol",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": null,
+            "minimal": null,
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          },
           "contextWindow": 922000,
           "maxTokens": 128000,
           "cost": {

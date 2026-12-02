@@ -18,9 +18,11 @@ function respond(content: string, doneReason = "stop") {
   globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: doneReason }] }), { status: 200 });
 }
 
-test("only the existing thresholds and source files are reviewed", () => {
-  assert.equal(makeProposal("write", { ...longWrite, content: Array(200).fill("x").join("\n") }), null);
-  assert.equal(makeProposal("edit", { path: "src/a.py", edits: edits.slice(0, 5) }), null);
+test("every source write and edit is reviewed", () => {
+  assert.equal(makeProposal("write", { path: "src/a.py", content: "x" })?.tool, "write");
+  assert.equal(makeProposal("write", { path: "src/a.py", content: "" })?.tool, "write");
+  assert.equal(makeProposal("edit", { path: "src/a.py", edits: edits.slice(0, 1) })?.tool, "edit");
+  assert.equal(makeProposal("edit", { path: "src/a.py", edits: [] }), null);
   assert.equal(makeProposal("write", { ...longWrite, path: ".env" }), null);
   assert.equal(makeProposal("write", { ...longWrite, path: "vendor/example.py" }), null);
   assert.equal(makeProposal("write", { ...longWrite, path: "README.md" }), null);
@@ -28,9 +30,17 @@ test("only the existing thresholds and source files are reviewed", () => {
   assert.equal(makeProposal("edit", { path: "src/a.py", edits })?.tool, "edit");
 });
 
-test("validate the local model's output", () => {
+test("validate and categorize the local model's output", () => {
   assert.deepEqual(parseReview(allow), { decision: "allow", findings: [] });
   assert.equal(parseReview(revise).decision, "revise");
+  for (const category of ["readability", "simplicity", "composability", "testability", "surgical", "ambiguity"]) {
+    const result = parseReview(JSON.stringify({ decision: "revise", findings: [{ category, evidence: "visible", suggestion: "change" }] }));
+    assert.equal(result.findings[0].category, category);
+  }
+  for (const [oldCategory, category] of [["complexity", "simplicity"], ["composition", "composability"], ["verification", "testability"]]) {
+    const result = parseReview(JSON.stringify({ decision: "revise", findings: [{ category: oldCategory, evidence: "visible", suggestion: "change" }] }));
+    assert.equal(result.findings[0].category, category);
+  }
   for (const bad of ["not json", '{"decision":"revise","findings":[]}', '{"decision":"allow","findings":[{"category":"unknown","evidence":"x","suggestion":"y"}]}']) {
     assert.throws(() => parseReview(bad));
   }
@@ -84,6 +94,8 @@ test("OpenAI-compatible server sends and reads chat completions", async () => {
   assert.equal(captured?.request.stream, false);
   assert.equal(captured?.redirect, "error");
   assert.equal("options" in captured!.request, false);
+  const prompt = (captured!.request.messages as Array<{ content: string }>)[0].content;
+  for (const category of ["readability", "simplicity", "composability", "testability"]) assert.match(prompt, new RegExp(category));
 });
 
 test("a local OpenAI-compatible server is called over HTTP", async () => {
@@ -156,6 +168,35 @@ test("shadow hook never blocks and returns advisory feedback on the matching res
   const output = await hooks.get("tool_result")!({ toolCallId: "one", content: [{ type: "text", text: "written" }] });
   assert.match(output.content[1].text, /Local shadow review: revise/);
   assert.match(output.content[1].text, /Advisory only/);
+});
+
+test("a single-block edit receives advisory feedback without blocking", async () => {
+  respond(revise);
+  const hooks = new Map<string, Function>();
+  extension({ on: (name: string, handler: Function) => hooks.set(name, handler), registerCommand: () => {}, getSettings: () => ({}) } as never);
+  const ctx = { hasUI: false, sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: "simplify this" } }] } };
+  const input = { path: "src/a.py", edits: edits.slice(0, 1) };
+  assert.equal(await hooks.get("tool_call")!({ toolName: "edit", toolCallId: "short", input }, ctx), undefined);
+  const output = await hooks.get("tool_result")!({ toolCallId: "short", content: [{ type: "text", text: "edited" }] });
+  assert.match(output.content[1].text, /Advisory only/);
+  assert.match(output.content[1].text, /simplicity/);
+});
+
+test("nested edits surface their advisories on the parent result", async () => {
+  respond(revise);
+  const hooks = new Map<string, Function>();
+  extension({ on: (name: string, handler: Function) => hooks.set(name, handler), registerCommand: () => {}, getSettings: () => ({}) } as never);
+  const ctx = { hasUI: false, sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: "simplify this" } }] } };
+  for (const id of ["parent/1", "parent/2"]) {
+    await hooks.get("tool_call")!({ toolName: "edit", toolCallId: id, parentToolCallId: "parent", input: { path: "src/a.py", edits: edits.slice(0, 1) } }, ctx);
+    assert.equal(await hooks.get("tool_result")!({ toolCallId: id, parentToolCallId: "parent", content: [{ type: "text", text: "edited" }] }), undefined);
+  }
+  const structuredContent = { result: "done" };
+  const output = await hooks.get("tool_result")!({ toolCallId: "parent", content: [{ type: "text", text: "done" }], structuredContent });
+  assert.equal(output.content.length, 3);
+  assert.match(output.content[1].text, /simplicity/);
+  assert.match(output.content[2].text, /simplicity/);
+  assert.deepEqual(output.structuredContent, structuredContent);
 });
 
 test("all command names toggle the same reviewer", async () => {

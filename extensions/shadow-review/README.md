@@ -1,8 +1,8 @@
 # Local shadow reviewer
 
-This Pi extension reviews large code writes and broad code edits with a local OpenAI-compatible server. It runs in shadow mode. It never blocks a tool call.
+This Pi extension reviews source-code writes and edits with a local OpenAI-compatible server. It runs in shadow mode. It never blocks a tool call.
 
-The extension reviews a write over 200 lines or an edit with more than five blocks. It reviews source files only. Shell writes and ordinary assistant messages are outside its scope.
+The reviewer checks each eligible `write` and `edit` before execution. It provides advisories on readability, simplicity, composability, testability, scope, and ambiguity. The advice appears in the tool result. For nested calls, the parent tool result carries the advice. Each eligible call waits for the local review. Shell writes and ordinary assistant messages are outside its scope.
 
 ## Use
 

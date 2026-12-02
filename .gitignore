@@ -30,6 +30,9 @@ pi-hermes-memory/
 # --- regenerable / machine-specific state ---
 cache/
 node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 models-store.json
 mcp-cache.json
 run-history.jsonl

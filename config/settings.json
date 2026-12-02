@@ -14,7 +14,6 @@
     "npm:@juicesharp/rpiv-todo",
     "npm:@upstash/context7-pi",
     "npm:pi-lens",
-    "git:github.com/pasky/chrome-cdp-skill@v1.0.2",
     {
       "source": "npm:pi-karpathy-guidelines",
       "extensions": []
@@ -42,6 +41,8 @@
   "defaultThinkingLevel": "medium",
   "theme": "dark",
   "skills": [
+    "+skills/agent-browser/SKILL.md",
+    "-skills/chrome-cdp-drive-sync/SKILL.md",
     "-skills/ce-rigor/SKILL.md",
     "-skills/nri-us-tax-filing/SKILL.md",
     "+skills/migrating-to-chainguard/SKILL.md",
@@ -74,10 +75,10 @@
   "showCacheMissNotices": true,
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-rtk-optimizer\",\"scope\":\"user\"}": "0.9.0",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.1",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.2",
     "{\"source\":\"npm:pi-autoresearch\",\"scope\":\"user\"}": "1.9.0",
     "{\"source\":\"npm:@juicesharp/rpiv-voice\",\"scope\":\"user\"}": "2.15.0",
-    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.89.2",
+    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.90.0",
     "{\"source\":\"git:github.com/EveryInc/compound-engineering-plugin@compound-engineering-v3.30.4\",\"scope\":\"user\"}": "3.30.4"
   }
 }
