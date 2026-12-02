@@ -218,12 +218,19 @@ require_gate() {
 }
 
 approved_spec_hash() {
-    local branch="${1:-}" file hash
+    local branch="${1:-}" file hash review_file review_hash
     require_gate 1 "$branch"
     file="$(state_read '.gate1.specFile' '' "$branch")"
     hash="$(state_read '.gate1.specHash' '' "$branch")"
     [ -n "$hash" ] && [ -f "$file" ] && [ "$(git hash-object --no-filters -- "$file")" = "$hash" ] ||
         die "the approved spec is missing or changed; record approval for the current spec"
+    review_file="$(state_read '.gate1.reviewFile' '' "$branch")"
+    review_hash="$(state_read '.gate1.reviewHash' '' "$branch")"
+    if [ -n "$review_file" ] || [ -n "$review_hash" ]; then
+        [ -n "$review_hash" ] && [ -f "$review_file" ] &&
+            [ "$(git hash-object --no-filters -- "$review_file")" = "$review_hash" ] ||
+            die "the approved design review is missing or changed; record approval again"
+    fi
     printf '%s\n' "$hash"
 }
 
@@ -375,7 +382,7 @@ pr_closes_issue() {
 }
 
 pr_snapshot() {
-    local fields=number,state,url,headRefOid,headRefName,headRepository,headRepositoryOwner,baseRefName,title,closingIssuesReferences,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup
+    local fields=number,state,url,headRefOid,headRefName,headRepository,headRepositoryOwner,baseRefName,baseRefOid,title,closingIssuesReferences,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup
     gh pr view "$2" --repo "$1" --json "$fields"
 }
 
@@ -402,8 +409,40 @@ require_pr_binding() {
         die "the PR binding is stale; bind the pull request for the current approval"
 }
 
+verify_git_history() {
+    local replacements grafts
+    [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || {
+        warn "cannot verify Git history in a shallow repository; unshallow it first"
+        return 1
+    }
+    [ -z "${GIT_REPLACE_REF_BASE:-}" ] || {
+        warn "cannot verify Git history with a custom replacement ref namespace"
+        return 1
+    }
+    replacements="$(git for-each-ref --format='%(refname)' refs/replace)" || return 1
+    [ -z "$replacements" ] || {
+        warn "cannot verify Git history with replacement refs"
+        return 1
+    }
+    grafts="${GIT_GRAFT_FILE:-$(git rev-parse --git-path info/grafts)}"
+    [ ! -s "$grafts" ] || {
+        warn "cannot verify Git history with legacy grafts"
+        return 1
+    }
+}
+
+pr_merge_base() {
+    local head="$1" data="$2" base
+    verify_git_history || return 1
+    base="$(jq -er '.baseRefOid | select(type == "string" and test("^([a-f0-9]{40}|[a-f0-9]{64})$"))' <<<"$data")" || return 1
+    git merge-base "$head" "$base" 2>/dev/null || {
+        warn "cannot calculate the PR merge base; fetch the current base and head commits"
+        return 1
+    }
+}
+
 evidence_identity() {
-    local branch="$1" head="$2" run="$3" kind record file hash
+    local branch="$1" head="$2" run="$3" base="$4" kind record file hash reviewed_base
     for kind in tests review; do
         record="$(state_read ".evidence_$kind" '' "$branch")"
         file="$(jq -er --arg head "$head" --arg run "$run" 'select(.head == $head and .run == $run) | .file' <<<"$record")" ||
@@ -411,6 +450,11 @@ evidence_identity() {
         [ -n "$file" ] && [ -f "$file" ] || die "the $kind evidence file is missing"
         hash="$(git hash-object --no-filters -- "$file")" || return 1
         [ "$hash" = "$(jq -er '.sha' <<<"$record")" ] || die "the $kind evidence file changed; record it again"
+        if [ "$kind" = review ]; then
+            reviewed_base="$(jq -r '.base // empty' <<<"$record")"
+            [ -z "$reviewed_base" ] || [ "$reviewed_base" = "$base" ] ||
+                die "the reviewed base differs from the PR merge base; get a fresh code review"
+        fi
         printf '%s:%s\n' "$kind" "$hash"
     done
 }

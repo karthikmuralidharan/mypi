@@ -95,19 +95,20 @@ cmd_start() {
 # (require_gate) until gate 2 is recorded here, so "never skip GATE 2" is a
 # script check, not only an instruction the agent must remember across a
 # long session.
-cmd_gate_pass() {
-    local n="${1:?usage: loop gate-pass 1 --spec-file PATH | 2 --scope-file PATH}"
+cmd_gate_pass() (
+    local n="${1:?usage: loop gate-pass 1 --spec-file PATH --review-file PATH | 2 --scope-file PATH}"
     shift || true
     case "$n" in
         1) ;;
         2) ;;
         *) die "gate-pass: N must be 1 or 2, got '$n'" ;;
     esac
-    local note="" spec_file="" spec_hash="" scope_file="" scope='null'
+    local note="" spec_file="" spec_hash="" review_file="" review_hash="" scope_file="" scope='null'
     while [ $# -gt 0 ]; do
         case "$1" in
         --note) note="$2"; shift 2 ;;
         --spec-file) spec_file="$2"; shift 2 ;;
+        --review-file) review_file="$2"; shift 2 ;;
         --scope-file) scope_file="$2"; shift 2 ;;
         *) die "gate-pass: unexpected arg: $1" ;;
         esac
@@ -115,14 +116,37 @@ cmd_gate_pass() {
     if [ "$n" = 1 ]; then
         require_config
         [ -n "$spec_file" ] && [ -z "$scope_file" ] || die "gate 1 requires --spec-file"
+        [ -n "$review_file" ] || die "gate 1 requires --review-file"
         [ -f "$spec_file" ] || die "spec file not found: $spec_file"
+        [ -f "$review_file" ] || die "design review file not found: $review_file"
         spec_file="$(cd "$(dirname "$spec_file")" && pwd)/$(basename "$spec_file")"
-        spec_hash="$(git hash-object --no-filters -- "$spec_file")"
+        review_file="$(cd "$(dirname "$review_file")" && pwd)/$(basename "$review_file")"
+        local snapshot_dir
+        snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-review.XXXXXX")"
+        trap 'rm -rf -- "$snapshot_dir"' EXIT
+        cp -- "$spec_file" "$snapshot_dir/spec"
+        cp -- "$review_file" "$snapshot_dir/review"
+        spec_hash="$(git hash-object --no-filters -- "$snapshot_dir/spec")"
+        review_hash="$(git hash-object --no-filters -- "$snapshot_dir/review")"
+        python3 "$HERE/lib/spec-structure.py" --review-scope-only < "$snapshot_dir/spec" ||
+            die "spec must contain the nonempty reviewed sections: Product spec, Behaviour criteria, and Technical spec"
+        jq -cse --arg hash "$spec_hash" '
+            def text: type == "string" and test("[^[:space:]]");
+            select(length == 1) | .[0] |
+            select(type == "object" and .status == "pass" and
+                .reviewerType == "subagent" and (.reviewer | text) and
+                .specHash == $hash and (.summary | text) and
+                .unresolvedBlockers == 0 and (.scope | type == "array") and
+                ((["product-spec", "behaviour-criteria", "technical-spec"] - .scope) | length == 0))
+        ' "$snapshot_dir/review" >/dev/null || die "invalid design review: require a passing subagent review of the current spec and all required sections, with no unresolved blockers"
+        [ "$(git hash-object --no-filters -- "$spec_file")" = "$spec_hash" ] &&
+            [ "$(git hash-object --no-filters -- "$review_file")" = "$review_hash" ] ||
+            die "spec or design review changed while it was being checked"
         if ! state_file >/dev/null; then
             start_run >/dev/null
         fi
     else
-        [ -n "$scope_file" ] && [ -z "$spec_file" ] || die "gate 2 requires --scope-file"
+        [ -n "$scope_file" ] && [ -z "$spec_file" ] && [ -z "$review_file" ] || die "gate 2 requires --scope-file"
         spec_hash="$(approved_spec_hash)"
         require_config
         require_jira_site
@@ -143,16 +167,16 @@ cmd_gate_pass() {
             {repo, issue, baseBodyHash, title, epic, subissues, site:$site, project:$project}
         ' "$scope_file")" || die "invalid scope file or repository mismatch"
     fi
-    state_set_json "gate${n}" "$(jq -n --arg note "$note" --arg file "$spec_file" --arg hash "$spec_hash" --argjson scope "$scope" '
+    state_set_json "gate${n}" "$(jq -n --arg note "$note" --arg file "$spec_file" --arg hash "$spec_hash" --arg reviewFile "$review_file" --arg reviewHash "$review_hash" --argjson scope "$scope" '
         {approved:true, at:(now|todate), note:$note, specHash:$hash} +
-        (if $scope == null then {specFile:$file} else {scope:$scope} end)
+        (if $scope == null then {specFile:$file, reviewFile:$reviewFile, reviewHash:$reviewHash} else {scope:$scope} end)
     ')"
     if [ -n "$note" ]; then
         log "gate $n recorded as passed ($note)"
     else
         log "gate $n recorded as passed"
     fi
-}
+)
 
 cmd_name_branch() (
     require_config
@@ -203,9 +227,9 @@ cmd_check_names() {
     log "branch and PR title match $ticket"
 }
 
-cmd_record_evidence() {
+cmd_record_evidence() (
     require_config
-    local kind="${1:?use tests or review}" head="" file="" hash run
+    local kind="${1:?use tests or review}" head="" file="" hash run spec_hash="" review_base="" snapshot_dir
     shift
     case "$kind" in tests | review) ;; *) die "use tests or review" ;; esac
     while [ "$#" -gt 0 ]; do
@@ -218,19 +242,39 @@ cmd_record_evidence() {
     [ -n "$head" ] && [ "$head" = "$(git rev-parse HEAD)" ] || die "record evidence against the full current commit SHA"
     [ -f "$file" ] || die "supply the evidence JSON file with --file"
     file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
-    hash="$(git hash-object --no-filters -- "$file")"
-    jq -se --arg kind "$kind" '
+    if [ "$kind" = review ]; then
+        spec_hash="$(approved_spec_hash)"
+    fi
+    snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-evidence.XXXXXX")"
+    trap 'rm -rf -- "$snapshot_dir"' EXIT
+    cp -- "$file" "$snapshot_dir/evidence"
+    hash="$(git hash-object --no-filters -- "$snapshot_dir/evidence")"
+    jq -se --arg kind "$kind" --arg head "$head" --arg spec "$spec_hash" '
         def text: type == "string" and test("[^[:space:]]");
         length == 1 and (.[0] | .status == "pass" and (.summary | text) and
             (if $kind == "tests" then (.commands | type == "array" and length > 0 and all(.[]; text))
-             else (.reviewer | text) end))
-    ' "$file" >/dev/null || die "invalid $kind evidence; see the operations guide"
-    [ "$hash" = "$(git hash-object --no-filters -- "$file")" ] || die "evidence changed while checking it"
+             else .reviewerType == "subagent" and (.reviewer | text) and
+                  .reviewedHead == $head and .specHash == $spec and .unresolvedBlockers == 0 and
+                  (.reviewedBase | type == "string" and test("^([a-f0-9]{40}|[a-f0-9]{64})$")) and
+                  (.scope | type == "array") and
+                  ((["approved-spec", "implementation-diff"] - .scope) | length == 0) end))
+    ' "$snapshot_dir/evidence" >/dev/null || die "invalid $kind evidence; see the operations guide"
+    if [ "$kind" = review ]; then
+        review_base="$(jq -er '.reviewedBase' "$snapshot_dir/evidence")"
+        verify_git_history || die "cannot record code review with altered Git history"
+        git merge-base --is-ancestor "$review_base" "$head" 2>/dev/null ||
+            die "reviewed base must be an available ancestor of the reviewed commit"
+    fi
     run="$(run_identity "$(git branch --show-current)")"
-    state_set_json "evidence_$kind" "$(jq -n --arg head "$head" --arg file "$file" --arg sha "$hash" --arg run "$run" \
-        '{head:$head,file:$file,sha:$sha,run:$run}')"
+    [ "$hash" = "$(git hash-object --no-filters -- "$file")" ] &&
+        [ "$head" = "$(git rev-parse HEAD)" ] || die "evidence or commit changed while checking it"
+    if [ "$kind" = review ]; then
+        [ "$(approved_spec_hash)" = "$spec_hash" ] || die "approved spec changed while checking review evidence"
+    fi
+    state_set_json "evidence_$kind" "$(jq -n --arg head "$head" --arg file "$file" --arg sha "$hash" --arg run "$run" --arg base "$review_base" \
+        '{head:$head,file:$file,sha:$sha,run:$run} + (if $base == "" then {} else {base:$base} end)')"
     log "recorded $kind evidence for $head"
-}
+)
 
 sub="${1:-}"; shift || true
 case "$sub" in

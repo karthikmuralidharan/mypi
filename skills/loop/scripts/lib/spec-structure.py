@@ -20,10 +20,41 @@ class Token:
         return bool(self.language or self.closed)
 
 
-def markdown(lines):
+def markdown(lines, *, ignore_comments=False):
     fence = None
     block = None
+    in_comment = False
     for line in lines:
+        opening_fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if ignore_comments and not fence and (in_comment or not opening_fence):
+            visible = []
+            pos = 0
+            while pos < len(line):
+                if in_comment:
+                    end = line.find("-->", pos)
+                    if end < 0:
+                        break
+                    pos = end + 3
+                    in_comment = False
+                elif line[pos] == "\\" and pos + 1 < len(line):
+                    visible.append(line[pos:pos + 2])
+                    pos += 2
+                elif line[pos] == "`":
+                    marker = re.match(r"`+", line[pos:]).group()
+                    end = re.search(
+                        r"(?<!`)" + re.escape(marker) + r"(?!`)",
+                        line[pos + len(marker):],
+                    )
+                    length = len(marker) + (end.end() if end else 0)
+                    visible.append(line[pos:pos + length])
+                    pos += length
+                elif line.startswith("<!--", pos):
+                    in_comment = True
+                    pos += 4
+                else:
+                    visible.append(line[pos])
+                    pos += 1
+            line = "".join(visible)
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
@@ -77,6 +108,13 @@ def steps(tokens):
 
 def prose(tokens):
     return "\n".join(t.text for t in tokens if not t.is_code and not t.level).strip()
+
+
+def has_example(tokens, title=""):
+    text = title + "\n" + prose(tokens)
+    return bool(re.search(r"\bexamples?\b|\be\.g\.(?=[,\s]|$)", text, re.IGNORECASE)) or any(
+        token.is_code and token.closed and token.text.strip() for token in tokens
+    )
 
 
 def sequence_diagram(token):
@@ -158,7 +196,13 @@ def check_contracts(tokens, kind):
 
 
 strict = "--require-plan-evidence" in sys.argv[1:]
-body = list(markdown(sys.stdin.read().splitlines()))
+scope_only = "--review-scope-only" in sys.argv[1:]
+body = list(markdown(sys.stdin.read().splitlines(), ignore_comments=scope_only))
+if scope_only:
+    groups = sections(body, 2)
+    names = ("Product spec", "Behaviour criteria", "Technical spec")
+    valid = all(len(groups.get(name, [])) == 1 and prose(groups[name][0]) for name in names)
+    sys.exit(0 if valid else 1)
 if any(t.is_code and not t.closed for t in body):
     error("sections", "close all fenced code blocks")
 top = required(sections(body, 2), ("Product spec", "Behaviour criteria", "Technical spec", "Plan"), "sections")
@@ -176,9 +220,23 @@ architecture = prose(technical["Architecture decision"])
 if not architecture:
     error("architecture", "Architecture decision is empty")
 elif strict:
-    for name in ("Seam added", "Invariant and owner", "Input validation"):
-        if not re.search(r"^\|\s*" + name + r"\s*\|\s*[^|\s]", architecture, re.M):
+    fields = ("Seam added", "Composes by", "Call sites touched", "Invariant and owner",
+              "Input validation", "Rejected", "Fits because", "Costs")
+    missing = [name for name in fields
+               if not re.search(r"^\|\s*" + name + r"\s*\|\s*[^|\s]", architecture, re.MULTILINE)]
+    walkthrough = sections(technical["Architecture decision"], 4)
+    if missing and walkthrough:
+        for title, blocks in walkthrough.items():
+            for block in blocks:
+                if not prose(block):
+                    error("architecture", f"{title} needs an explanation")
+                if not has_example(block, title):
+                    error("architecture", f"{title} needs an example")
+    elif missing and len(missing) < len(fields):
+        for name in missing:
             error("architecture", f"Architecture decision needs a {name} entry")
+    elif missing and not has_example(technical["Architecture decision"]):
+        error("architecture", "Architecture decision needs an example")
 check_contracts(technical["Data models"], "data-models")
 check_contracts(technical["Interfaces"], "interfaces")
 if not any(t.is_code and t.closed and re.search(r"\b(NEW|MOD|DEL)\b", t.text)

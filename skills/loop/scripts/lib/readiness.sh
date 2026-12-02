@@ -68,22 +68,31 @@ pr_ci_clear() {
 
 pr_ready_now() {
     local branch="$1" ticket="$2" binding="$3" policy="$4" data="$5"
-    local pr repo head_repo head latest evidence
+    local pr repo head_repo head base latest latest_base final final_base evidence
     pr="$(jq -er '.number' <<<"$binding")" || return 1
     repo="$(jq -er '.repo' <<<"$binding")" || return 1
     head_repo="$(jq -er '.headRepo' <<<"$binding")" || return 1
     head="$(jq -er '.head' <<<"$policy")" || return 1
     jq -e --argjson binding "$binding" '.binding == $binding' <<<"$policy" >/dev/null || return 1
     pr_matches_run "$binding" "$branch" "$ticket" "$head" "$data" || return 1
-    evidence="$(evidence_identity "$branch" "$head" "$(jq -er '.run' <<<"$policy")")" || return 1
+    base="$(pr_merge_base "$head" "$data")" || return 1
+    evidence="$(evidence_identity "$branch" "$head" "$(jq -er '.run' <<<"$policy")" "$base")" || return 1
     [ "$evidence" = "$(jq -er '.evidence' <<<"$policy")" ] || return 1
     pr_review_clear "$repo" "$pr" "$head" || { warn "review approval or thread resolution is pending"; return 1; }
     latest="$(pr_snapshot "$repo" "$pr")" || return 1
     pr_matches_run "$binding" "$branch" "$ticket" "$head" "$latest" || return 1
+    latest_base="$(pr_merge_base "$head" "$latest")" || return 1
+    [ "$latest_base" = "$base" ] || { warn "PR merge base changed while checking readiness"; return 1; }
     jq -e '.reviewDecision == null or .reviewDecision == "" or .reviewDecision == "APPROVED"' <<<"$latest" >/dev/null || return 1
     # GitHub applies the base branch policy, including any required app or test merge commit.
     jq -e '.mergeable == "MERGEABLE" and .mergeStateStatus == "CLEAN"' <<<"$latest" >/dev/null ||
         { warn "GitHub has not cleared the merge state and base branch policy"; return 1; }
     pr_ci_clear "$head_repo" "$head" "$policy" "$latest" || { warn "CI is pending or required checks did not pass"; return 1; }
+    final="$(pr_snapshot "$repo" "$pr")" || return 1
+    pr_matches_run "$binding" "$branch" "$ticket" "$head" "$final" || return 1
+    final_base="$(pr_merge_base "$head" "$final")" || return 1
+    [ "$final_base" = "$base" ] || { warn "PR merge base changed while checking readiness"; return 1; }
+    jq -e '(.reviewDecision == null or .reviewDecision == "" or .reviewDecision == "APPROVED") and
+           .mergeable == "MERGEABLE" and .mergeStateStatus == "CLEAN"' <<<"$final" >/dev/null || return 1
     [ "$(git rev-parse "refs/heads/$branch")" = "$head" ]
 }

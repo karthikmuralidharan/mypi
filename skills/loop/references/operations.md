@@ -26,6 +26,25 @@ spec files under the ignored `.loop/` directory.
 When upgrading a run without an ID, start a new run and record fresh approvals.
 To keep existing tickets, approve their exact numbers and reviewed body.
 
+## Approve the spec
+
+Complete the independent [design review](design-review.md) first. Save the
+passing JSON record in `.loop/` and show its findings with the spec and plan.
+After the user approves, run:
+
+```bash
+loop gate-pass 1 --spec-file .loop/spec.md --review-file .loop/design-review.json --note "Approved spec"
+```
+
+Gate 1 checks that the record names a subagent, covers the product spec,
+behaviour criteria, and technical spec, has no unresolved blockers, and names
+the exact spec hash. The gate pins the review file. If either file changes,
+run a fresh review and obtain approval again. The CLI validates the record; it
+does not verify the identity or independence of the reviewer.
+
+Existing approvals without a review record remain usable and are shown as
+legacy in `loop where`. A new gate 1 always needs a review record.
+
 ## Link the tickets
 
 Show the user a scope file with these fields. Use a title string for a new
@@ -108,9 +127,31 @@ For tests, save JSON with `status`, `commands`, and `summary`. For example,
 `{"status":"pass","commands":["make integration"],"summary":"12 tests passed"}`.
 Run `loop record-evidence tests --commit <sha> --file <tests.json>`.
 
-For review, save JSON with `status`, `reviewer`, and `summary`. Record the
-independent reviewer's identity and the outcome. Run
-`loop record-evidence review --commit <sha> --file <review.json>`.
+For code review, follow [code review](code-review.md) and save a record like:
+
+```json
+{
+  "status": "pass",
+  "reviewerType": "subagent",
+  "reviewer": "reviewer-run-id",
+  "reviewedBase": "full-reviewed-merge-base-sha",
+  "reviewedHead": "full-reviewed-commit-sha",
+  "specHash": "approved-spec-git-blob-hash",
+  "scope": ["approved-spec", "implementation-diff"],
+  "unresolvedBlockers": 0,
+  "summary": "Reviewed the final commit against the approved spec."
+}
+```
+
+Run `loop record-evidence review --commit <sha> --file <review.json>`. The
+command requires the current commit and approved spec, and pins the record.
+The ship gate compares the reviewed base with the PR's current merge base. If
+the commits are not available locally, fetch them before running the gate. A
+shallow repository, replacement ref, or legacy graft can yield a wrong merge
+base. The gate refuses such history. Ask the user before changing it.
+The CLI cannot verify the reviewer's identity or that its context was fresh.
+Previously recorded review evidence without a base remains usable but does not
+get this comparison; new records require the full format.
 
 ## Check the PR
 

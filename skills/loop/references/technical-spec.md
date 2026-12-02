@@ -8,19 +8,46 @@ what will change, and who needs to act on the change.
 
 ## 1. Architecture decision
 
-Name where the new behavior connects to the existing system. Explain how the
-parts combine and why that boundary fits the repository.
+Write a short walkthrough in plain English. Use headings that fit the change,
+not a fixed table of design labels. Give a concrete example in each subsection.
+For a short decision without subsections, give at least one example.
 
-| | |
-| --- | --- |
-| Seam added | the interface, parameter or boundary introduced |
-| Composes by | wrap, substitute, sequence or inject |
-| Call sites touched | how many existing ones change, and why |
-| Invariant and owner | what must always be true, and which component owns it |
-| Input validation | which boundary validates external data before it enters the model |
-| Rejected | what else fitted, and the reason it lost |
-| Fits because | the existing convention it matches, cited |
-| Costs | what this makes harder later |
+Explain these points where they fit in the walkthrough:
+
+- Where the behavior connects to the existing system, and how the parts work
+  together. Cite the affected callers and say what changes for them.
+- What must remain true, which part enforces each rule, and where input is
+  checked. Describe relevant failures and their effects.
+- Why the approach fits the existing code. Name alternatives considered, why
+  they were not chosen, and the costs of the chosen approach.
+
+For example, an export design could use headings such as these:
+
+```markdown
+### Architecture decision
+
+#### How an export works
+
+The existing report route calls the export service. The service uses the
+current file store.
+
+For example, a CSV request passes the report ID to the export service.
+
+#### What happens when input is invalid
+
+The export service validates the report before writing a file.
+
+For example, an empty report returns an error and creates no file.
+```
+
+This excerpt shows the format, not a complete design. Add the other details
+that apply to the change.
+
+The strict `loop analyze --require-plan-evidence` check looks for examples.
+Introduce an example with `For example`, `Example`, `Examples`, or `e.g.`.
+A fenced code block also counts as an example. The check accepts the previous
+table format too. The independent review checks whether the explanation and
+examples cover the design.
 
 ### Design principles
 
@@ -58,6 +85,14 @@ Explain the cost of any rejected design that matters to this change. Common
 costs include mode flags, hidden shared state, and wide interfaces. Also look
 for inheritance that fixes how units combine and abstractions with one use.
 Explain why a call needs asynchronous delivery before introducing an event.
+
+For each boundary, name the behavior inside and outside its scope. Check
+whether an existing contract fits before adding a new one. Separate policy from
+infrastructure when that reduces coupling. Do not require a repository or a
+generic interface without a reason. State how failures, concurrent operations,
+and external dependencies affect the behavior. Explain how to test the policy
+and its production integration. The independent [design review](design-review.md)
+checks these decisions against the product spec and the codebase.
 
 ## 2. Data models
 

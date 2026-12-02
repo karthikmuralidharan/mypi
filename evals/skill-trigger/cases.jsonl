@@ -5,7 +5,8 @@
 {"id":"lfs-01","prompt":"Show me the Langfuse traces for the aiops-agents prompt from yesterday and find the slowest span.","expect":"langfuse","tags":["work-tooling","observability"]}
 {"id":"loop-01","prompt":"Run the loop on sh-connect issue #212.","expect":"loop","tags":["pipeline","loop"]}
 {"id":"loop-02","prompt":"Full loop on the resolver caching feature, from product spec through to PR and CI green.","expect":"loop","tags":["pipeline","loop"]}
-{"id":"loop-03","prompt":"The loop's sync.sh is matching the wrong JIRA issue by label. Fix find_jira_by_gh.","expect":"eng-loop-jira-gh-sync-tooling","tags":["pipeline","loop-tooling"]}
+{"id":"loop-03","prompt":"The loop's GitHub and Jira sync is matching the wrong Jira issue. Fix the loop tooling.","expect":"loop","tags":["pipeline","loop-tooling"]}
+{"id":"loop-04","prompt":"Use the engineering loop to sync the bound pull request status to Jira.","expect":"loop","tags":["pipeline","loop-sync"]}
 {"id":"plan-01","prompt":"Before we write any code, produce a proper implementation plan for the tenant-scoped rate limiter.","expect":"ce-plan","tags":["pipeline","planning"]}
 {"id":"gfy-01","prompt":"I'm new to this repo. Explain its architecture and how the resolver relates to the dial path.","expect":"graphify","tags":["code","comprehension"]}
 {"id":"go-01","prompt":"Implement a worker pool with bounded concurrency and context cancellation for the signals ingester, with table-driven tests.","expect":"golang-pro","tags":["code","golang"]}

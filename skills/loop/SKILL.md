@@ -1,11 +1,21 @@
 ---
 name: loop
-description: Run a feature from an approved spec through implementation, review, integration tests, and a GitHub pull request with Jira traceability. Use when the user asks to run the engineering loop or requests this full workflow.
+description: Run the engineering loop from spec to pull request, sync its GitHub and Jira tickets, or maintain the loop skill and its scripts. Use for loop workflows, loop ticket sync, or changes to loop tooling.
 ---
 
 # Engineering loop
 
 Keep the approved spec in the GitHub issue. Use Jira to mirror the issue hierarchy and PR status.
+
+## Choose the task
+
+- For `/skill:loop maintain sync` or other changes to the loop skill or its
+  tooling, read [maintenance](references/maintenance.md). Do not start the
+  engineering workflow unless the user also asks for it.
+- For `/skill:loop sync` or a standalone request to sync loop tickets or PR
+  status, read [sync](references/sync.md). Do not start the full engineering
+  workflow unless the user also asks for it.
+- For the full engineering workflow, follow the sections below.
 
 ## Write in simple English
 
@@ -30,7 +40,8 @@ commands, and quoted output.
 1. Work with the user to write the [product one-pager](references/product-spec.md) and its behaviour criteria.
 2. Follow the [technical spec](references/technical-spec.md) and its design principles. Show model and interface changes in fenced before-and-after code blocks. Cite affected callers and include sequence diagrams for the main flow and relevant error flows.
 3. Save the spec and checklist with these Markdown headings. Use `## Product spec`, `## Behaviour criteria`, `## Technical spec`, and `## Plan`. Give each plan item a [verification step and expected result](references/technical-spec.md#implementation-plan). Run `loop analyze --body-file <spec.md> --require-plan-evidence`.
-4. Show the spec and plan to the user in the current session. After approval, run `loop gate-pass 1 --spec-file <spec.md> --note <summary>`. Use the approved file in the next stage. Carry the approved product spec and behaviour criteria verbatim into the GitHub issue.
+4. Before asking for approval, have a fresh, read-only subagent review the product spec, behaviour criteria, and technical spec against the live codebase. Follow [design review](references/design-review.md). Resolve or explicitly withdraw each finding. If the spec changes, get a fresh review of the revised spec. Do not continue with unresolved blockers.
+5. Save the passing review record and show the user the spec, plan, and review findings in the current session. After approval, run `loop gate-pass 1 --spec-file <spec.md> --review-file <review.json> --note <summary>`. Use the approved file in the next stage. Carry the approved product spec and behaviour criteria verbatim into the GitHub issue.
 
 ## 2. Approve the ticket and link it
 
@@ -43,8 +54,8 @@ commands, and quoted output.
 
 1. Read [integration verification](references/integration-testing.md). Run and record the baseline before changing code.
 2. Implement the approved plan. Use the project’s normal entry points and existing test commands. Verify each plan item against its expected result and record evidence against the approved behaviour criteria.
-3. Get an independent review against the approved spec. Give a reviewer the spec, worktree, and diff range. Use a fresh, read-only agent session or a human reviewer.
-4. Fix actionable findings and run the required integration tests. Record the results and independent review for the final commit with `loop record-evidence`. [Evidence format](references/operations.md#record-evidence)
+3. After each implementation round, get a code review from a fresh, read-only subagent. Give it the approved spec, worktree, and exact commit and diff range. Follow [code review](references/code-review.md). Do not reuse the authoring session, a design reviewer, or a resumed review context.
+4. Fix actionable findings and run the required integration tests. If a fix changes the reviewed commit, get a fresh subagent review of the final commit. Record the results and review for that commit with `loop record-evidence`. [Evidence format](references/operations.md#record-evidence)
 
 ## 4. Open the PR and stay with it
 
@@ -52,5 +63,5 @@ commands, and quoted output.
 2. Run `loop bind-pr --pr <number> --base <branch>`. Use `--mode partial` for a partial PR and `--head-repo <owner/repo>` for an intended fork. Then run `loop sync auto-status --pr <number>`.
    Review the PR’s comments and threads. If the repository expects a bot review, wait for its result on the current PR head.
 3. After each push, run the [ship gate](references/operations.md#check-the-pr). Inspect failures, fix them, and check again. If fixes fail the same check, use the [failure diagnosis guide](references/integration-testing.md#diagnose-repeated-failures). Report any external dependency or review decision that blocks further progress.
-4. Verify that the independent review covers the final head. If later fixes changed the diff, ask the reviewer to check the final version. Run `loop where` before reporting readiness.
+4. Verify that the independent review covers the final head. If later fixes changed the diff, start a fresh subagent to review the full final diff. Run `loop where` before reporting readiness.
 5. Record the approved behavior criteria that the evidence supports. After the PR merges, run `loop sync auto-status --pr <number>` again and verify the Jira status.

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -132,6 +133,9 @@ elif a == ['api','graphql']:
         db['children'].setdefault(parent,[]).append(child)
         event('github-attach')
     elif any('object(oid:$head)' in arg for arg in args):
+        if mode == 'move-base-in-ci':
+            db['pr']['baseRefOid'] = os.environ['MOVE_BASE']
+            save()
         check_runs = [{'name':row['name'],'status':'COMPLETED',
                        'conclusion':{'pass':'SUCCESS','fail':'FAILURE','skipping':'SKIPPED'}[row['bucket']]}
                       for row in db['checks']]
@@ -140,6 +144,9 @@ elif a == ['api','graphql']:
             'statusCheckRollup':{'contexts':{'nodes':check_runs}}}}}}])
     else:
         data = db['pr']
+        if mode == 'move-base':
+            data['baseRefOid'] = os.environ['MOVE_BASE']
+            save()
         gh_result([{'data':{'repository':{'pullRequest':{
             'headRefOid':data['headRefOid'],'reviewDecision':data['reviewDecision'],
             'reviewThreads':{'nodes':[{'isResolved':True}]}
@@ -184,14 +191,25 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
         return json.loads(db_path.read_text())
     def write(data):
         db_path.write_text(json.dumps(data))
+    def design_spec(description):
+        return (f'## Product spec\n{description}\n'
+                '## Behaviour criteria\nGiven a request, when it succeeds, then return a report.\n'
+                '## Technical spec\nThe exporter owns the report.\n')
     def configure(work):
         folder = work/'.loop'
         folder.mkdir()
         (folder/'config.json').write_text('{"gh":{"repo":"org/test"},"jira":{"site":"trusted.example.invalid","project":"ENG"}}')
-        (folder/'spec.md').write_text('The approved report spec.\n')
+        (folder/'spec.md').write_text(design_spec('The approved report spec.'))
         (folder/'scope.json').write_text('{"repo":"org/test","issue":null,"title":"Export reports","epic":"ENG-17","subissues":["Add export"]}')
+    def write_design_review(work):
+        spec_hash = run('git','hash-object','--no-filters','--','.loop/spec.md',working=work).stdout.strip()
+        review = {'status':'pass', 'reviewerType':'subagent', 'reviewer':'reviewer-run-1',
+                  'specHash':spec_hash, 'scope':['product-spec','behaviour-criteria','technical-spec'],
+                  'unresolvedBlockers':0, 'summary':'Reviewed the product and technical design.'}
+        (work/'.loop/design-review.json').write_text(json.dumps(review))
     def approve(work):
-        loop('gate-pass','1','--spec-file','.loop/spec.md',working=work)
+        write_design_review(work)
+        loop('gate-pass','1','--spec-file','.loop/spec.md','--review-file','.loop/design-review.json',working=work)
         loop('gate-pass','2','--scope-file','.loop/scope.json',working=work)
     def change_pr(**changes):
         data = load()
@@ -201,6 +219,8 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
         return load()['events'].count(label)
     run('git','init','-q','-b','draft/export')
     run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture','commit','-qm','base','--allow-empty')
+    base = run('git','rev-parse','HEAD').stdout.strip()
+    run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture','commit','-qm','feature','--allow-empty')
     head = run('git','rev-parse','HEAD').stdout.strip()
     configure(repo)
     epic = {'key':'ENG-17','fields':{'summary':'Reports','project':{'key':'ENG'},
@@ -209,7 +229,7 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
            'checks':[{'name':'integration','bucket':'pass'}],
            'pr':{'number':7,'state':'OPEN','url':'fixture','title':'ENG-51 feat: export reports',
                  'headRefName':'ENG-51-export','headRefOid':head,'body':'Closes #212','isDraft':False,
-                 'mergeable':'MERGEABLE','mergeStateStatus':'CLEAN','baseRefName':'main',
+                 'mergeable':'MERGEABLE','mergeStateStatus':'CLEAN','baseRefName':'main','baseRefOid':head,
                  'headRepository':{'name':'test'},'headRepositoryOwner':{'login':'org'},'reviewDecision':'APPROVED','statusCheckRollup':[],
                  'closingIssuesReferences':[{'number':212,'url':'https://github.com/org/test/issues/212'}]}})
 
@@ -220,7 +240,95 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
     assert 'differs from the trusted' in loop('sync','verify',ok=False,selected=wrong_site).stderr
     loop('sync','verify')
     assert 'gate 1 is not recorded' in loop('gate-pass','2','--scope-file','.loop/scope.json',ok=False).stderr
+    gate_one = ('gate-pass','1','--spec-file','.loop/spec.md')
+    assert 'requires --review-file' in loop(*gate_one,ok=False).stderr
+    write_design_review(repo)
+    design_review = repo/'.loop/design-review.json'
+    spec_path = repo/'.loop/spec.md'
+    saved_spec = spec_path.read_text()
+    for bad_spec in ('## Product spec\nOnly a product spec.\n',
+                     '```md\n' + saved_spec + '```\n',
+                     '<!--\n' + saved_spec + '-->\n',
+                     saved_spec.replace('The exporter owns the report.', ''),
+                     saved_spec + '\n## Product spec\nDuplicate.\n',
+                     '## Product spec\n<!-- TODO -->\n## Behaviour criteria\n<!-- TODO -->\n'
+                     '## Technical spec\n<!-- more\nnotes -->\n'):
+        spec_path.write_text(bad_spec)
+        write_design_review(repo)
+        assert 'reviewed sections' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+    scope_check = entry.parent/'lib/spec-structure.py'
+    for prefix in ('```xml\n<!--\n```\n',
+                   'Explain `<!--` literally.\n',
+                   'Explain `` `<!--` `` literally.\n',
+                   'Explain \\<!-- literally.\n'):
+        probe = subprocess.run([sys.executable, str(scope_check), '--review-scope-only'],
+                               input=prefix + saved_spec, text=True, capture_output=True)
+        assert probe.returncode == 0, (prefix, probe.stderr)
+    spec_path.write_text(saved_spec)
+    write_design_review(repo)
+    original_review = json.loads(design_review.read_text())
+    for change in ({'specHash':'wrong'}, {'status':'fail'}, {'reviewerType':'human'},
+                   {'reviewer':''}, {'scope':['product-spec']}, {'unresolvedBlockers':1},
+                   {'summary':''}, {'scope':'product-spec'}):
+        design_review.write_text(json.dumps({**original_review, **change}))
+        assert 'invalid design review' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+    invalid = {**original_review, 'status':'fail'}
+    design_review.write_text(json.dumps(invalid))
+    real_jq = shutil.which('jq', path=env['PATH'])
+    race_bin = root/'race-bin'
+    race_bin.mkdir()
+    race_jq = race_bin/'jq'
+    race_jq.write_text(f'''#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+live = Path(os.environ['RACE_REVIEW'])
+if args and args[-1] == str(live) and '--arg' in args and ('hash' in args or 'kind' in args):
+    invalid = live.read_text()
+    live.write_text(os.environ['RACE_VALID'])
+    result = subprocess.run([os.environ['REAL_JQ'], *args])
+    live.write_text(invalid)
+    sys.exit(result.returncode)
+if args and args[-1].endswith('/evidence') and '--arg' in args and os.environ.get('MUTATE_HEAD'):
+    result = subprocess.run([os.environ['REAL_JQ'], *args])
+    subprocess.run(['git', '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
+                    'commit', '--allow-empty', '-qm', 'concurrent commit'], check=True)
+    sys.exit(result.returncode)
+if args and args[-1].endswith(('/review', '/evidence')) and '--arg' in args and os.environ.get('MUTATE_TARGET'):
+    result = subprocess.run([os.environ['REAL_JQ'], *args])
+    with open(os.environ['MUTATE_TARGET'], 'a') as target:
+        target.write('\\n')
+    sys.exit(result.returncode)
+os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
+''')
+    race_jq.chmod(0o755)
+    race_env = dict(env, PATH=f'{race_bin}:{env["PATH"]}', REAL_JQ=real_jq,
+                    RACE_REVIEW=str(design_review), RACE_VALID=json.dumps(original_review))
+    assert 'invalid design review' in loop(*gate_one,'--review-file',str(design_review),
+                                           ok=False,selected=race_env).stderr
+    for target in (spec_path, design_review):
+        spec_path.write_text(saved_spec)
+        write_design_review(repo)
+        change_env = dict(race_env, MUTATE_TARGET=str(target))
+        assert 'changed while it was being checked' in loop(
+            *gate_one,'--review-file',str(design_review),ok=False,selected=change_env).stderr
+    spec_path.write_text(saved_spec)
     approve(repo)
+    saved_review = design_review.read_text()
+    design_review.write_text(saved_review + '\n')
+    assert 'gate 1: STALE' in loop('where',ok=False).stdout
+    design_review.unlink()
+    assert 'gate 1: STALE' in loop('where',ok=False).stdout
+    design_review.write_text(saved_review)
+    state = Path(loop('state-path').stdout.strip())
+    recorded = json.loads(state.read_text())
+    legacy = json.loads(state.read_text())
+    del legacy['gate1']['reviewFile']
+    del legacy['gate1']['reviewHash']
+    state.write_text(json.dumps(legacy))
+    assert 'design review: not recorded (legacy approval)' in loop('where').stdout
+    state.write_text(json.dumps(recorded))
+    print('PASS design review is required, scoped, tied to the spec, and pinned')
     create = ('sync','create-issue','--title','Export reports','--body-file','.loop/spec.md')
     altered = repo/'.loop/changed.md'
     altered.write_text('Not approved\n')
@@ -307,15 +415,71 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
     tests = repo / '.loop/tests.json'
     tests.write_text('{"status":"pass","commands":["make integration"],"summary":"tests passed"}')
     review = repo / '.loop/review.json'
-    review.write_text('{"status":"pass","reviewer":"independent-reviewer","summary":"review complete"}')
+    spec_hash = run('git','hash-object','--no-filters','--','.loop/spec.md').stdout.strip()
+    review_record = {'status':'pass', 'reviewerType':'subagent', 'reviewer':'reviewer-run-2',
+                     'reviewedHead':head, 'reviewedBase':head, 'specHash':spec_hash,
+                     'scope':['approved-spec','implementation-diff'],
+                     'unresolvedBlockers':0, 'summary':'review complete'}
+    review.write_text(json.dumps(review_record))
     loop('record-evidence','tests','--commit',head,'--file',str(tests))
     assert 'record review evidence' in loop('ship-gate','--no-ci',ok=False).stderr
+    for change in ({'reviewerType':'human'}, {'reviewer':''}, {'reviewedHead':'wrong'}, {'reviewedBase':'wrong'},
+                   {'specHash':'wrong'}, {'scope':['approved-spec']}, {'scope':'approved-spec'},
+                   {'unresolvedBlockers':1}, {'status':'fail'}, {'summary':''}):
+        review.write_text(json.dumps({**review_record, **change}))
+        assert 'invalid review evidence' in loop('record-evidence','review','--commit',head,
+                                                  '--file',str(review),ok=False).stderr
+    review.write_text(json.dumps({**review_record, 'reviewedBase':'0' * len(head)}))
+    assert 'available ancestor' in loop('record-evidence','review','--commit',head,
+                                       '--file',str(review),ok=False).stderr
+    invalid_review = {**review_record, 'status':'fail'}
+    review.write_text(json.dumps(invalid_review))
+    code_race_env = dict(race_env, RACE_REVIEW=str(review), RACE_VALID=json.dumps(review_record))
+    assert 'invalid review evidence' in loop('record-evidence','review','--commit',head,
+                                              '--file',str(review),ok=False,selected=code_race_env).stderr
+    review.write_text(json.dumps(review_record))
+    for kind, evidence_file in (('review', review), ('tests', tests)):
+        original = evidence_file.read_text()
+        change_env = dict(code_race_env, MUTATE_TARGET=str(evidence_file))
+        assert 'evidence or commit changed' in loop('record-evidence',kind,'--commit',head,
+                                                    '--file',str(evidence_file),ok=False,selected=change_env).stderr
+        evidence_file.write_text(original)
+    head_env = dict(code_race_env, MUTATE_HEAD='1')
+    assert 'evidence or commit changed' in loop('record-evidence','review','--commit',head,
+                                                '--file',str(review),ok=False,selected=head_env).stderr
+    assert run('git','rev-parse','HEAD').stdout.strip() != head
+    run('git','reset','--hard',head)
+    run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture','replace','--graft',head)
+    assert 'replacement' in loop('record-evidence','review','--commit',head,
+                                 '--file',str(review),ok=False).stderr
+    run('git','replace','-d',head)
     loop('record-evidence','review','--commit',head,'--file',str(review))
     change_pr(mergeable='UNKNOWN',mergeStateStatus='BLOCKED')
     assert 'base branch policy' in loop('ship-gate','--no-ci',ok=False).stderr
     change_pr(**good)
     loop('ship-gate','--no-ci')
     assert 'ready at' in loop('where').stdout
+    change_pr(baseRefOid=base)
+    assert 'reviewed base' in loop('ship-gate','--no-ci',ok=False).stderr
+    assert 'live checks or commit evidence differ' in loop('where',ok=False).stdout
+    change_pr(baseRefOid='0' * len(head))
+    assert 'cannot determine the PR merge base' in loop('ship-gate','--no-ci',ok=False).stderr
+    change_pr(**good)
+    moved = dict(env, MOVE_BASE=base)
+    assert 'PR merge base changed' in loop('ship-gate','--no-ci',ok=False,mode='move-base',selected=moved).stderr
+    change_pr(**good)
+    assert 'PR merge base changed' in loop('ship-gate','--no-ci',ok=False,mode='move-base-in-ci',selected=moved).stderr
+    change_pr(**good)
+    legacy_review = repo/'.loop/legacy-review.json'
+    legacy_review.write_text('{"status":"pass","reviewer":"human","summary":"legacy review"}')
+    legacy_state = json.loads(state.read_text())
+    legacy_state['evidence_review']['file'] = str(legacy_review)
+    legacy_state['evidence_review']['sha'] = run('git','hash-object','--no-filters','--',str(legacy_review)).stdout.strip()
+    legacy_state['evidence_review'].pop('base', None)
+    state.write_text(json.dumps(legacy_state))
+    loop('ship-gate','--no-ci')
+    loop('record-evidence','review','--commit',head,'--file',str(review))
+    loop('ship-gate','--no-ci')
     review.write_text(review.read_text() + chr(10))
     assert 'commit evidence differ' in loop('where',ok=False).stdout
     loop('record-evidence','review','--commit',head,'--file',str(review))
@@ -332,6 +496,45 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
     write(data)
     assert 'live checks or commit evidence differ' in loop('where',ok=False).stdout
     print('PASS readiness needs pinned evidence, live reviews, CI, and GitHub merge policy')
+
+    shallow_repo = root/'shallow-history'
+    shallow_repo.mkdir()
+    run('git','init','-q',working=shallow_repo)
+    tree = run('git','write-tree',working=shallow_repo).stdout.strip()
+    def commit_tree(label, *parents):
+        parent_args = [arg for parent in parents for arg in ('-p', parent)]
+        return run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture',
+                   'commit-tree',tree,*parent_args,'-m',label,working=shallow_repo).stdout.strip()
+    root_commit = commit_tree('root')
+    true_base = commit_tree('true base',root_commit)
+    shallow_parent = commit_tree('hidden parent',true_base)
+    visible_parent = commit_tree('visible parent',root_commit)
+    merge_head = commit_tree('merge',shallow_parent,visible_parent)
+    advanced_base = commit_tree('advanced base',true_base)
+    assert run('git','merge-base',merge_head,advanced_base,working=shallow_repo).stdout.strip() == true_base
+    (shallow_repo/'.git/shallow').write_text(shallow_parent + '\n')
+    assert run('git','merge-base',merge_head,advanced_base,working=shallow_repo).stdout.strip() == root_commit
+    common = entry.parent/'lib/common.sh'
+    shallow_result = run('bash','-c','source "$1"; pr_merge_base "$2" "$3"','loop-test',
+                         str(common),merge_head,json.dumps({'baseRefOid':advanced_base}),
+                         working=shallow_repo,ok=False)
+    assert 'shallow' in shallow_result.stderr
+    (shallow_repo/'.git/shallow').unlink()
+    run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture',
+        'replace','--graft',merge_head,advanced_base,working=shallow_repo)
+    assert run('git','merge-base',merge_head,advanced_base,working=shallow_repo).stdout.strip() == advanced_base
+    altered = run('bash','-c','source "$1"; pr_merge_base "$2" "$3"','loop-test',
+                  str(common),merge_head,json.dumps({'baseRefOid':advanced_base}),
+                  working=shallow_repo,ok=False)
+    assert 'replacement' in altered.stderr
+    run('git','replace','-d',merge_head,working=shallow_repo)
+    grafts = shallow_repo/'.git/info/grafts'
+    grafts.write_text(f'{merge_head} {advanced_base}\n')
+    altered = run('bash','-c','source "$1"; pr_merge_base "$2" "$3"','loop-test',
+                  str(common),merge_head,json.dumps({'baseRefOid':advanced_base}),
+                  working=shallow_repo,ok=False)
+    assert 'graft' in altered.stderr
+    print('PASS shallow, replacement and graft histories cannot supply a misleading merge base')
 
     nested = repo / 'nested'
     nested.mkdir()
@@ -374,7 +577,9 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
     before = event_count('github-create')
     blocked = loop(*pending,ok=False).stderr
     import re
-    ident = re.search(r'create ([a-z0-9]+) is unresolved',blocked).group(1)
+    match = re.search(r'create ([a-z0-9]+) is unresolved',blocked)
+    assert match is not None, blocked
+    ident = match.group(1)
     assert event_count('github-create') == before
     loop('sync','clear-unconfirmed','--operation',ident)
     loop(*pending)
@@ -389,7 +594,7 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
     config_one.write_text(json.dumps({'repo':'org/test','issue':500,'title':'Adopt report','epic':'ENG-17',
                                      'baseBodyHash':reviewed['baseBodyHash'],'subissues':['Use existing']}))
     (repo/'.gitattributes').write_text('*.md text eol=lf' + chr(10))
-    (repo/'.loop/spec.md').write_bytes(b'Approved replacement spec.\r\n')
+    (repo/'.loop/spec.md').write_bytes(design_spec('Approved replacement spec.').replace('\n','\r\n').encode())
     approve(repo)
     adopt = ('sync','update-issue','--gh','500','--body-file','.loop/spec.md')
     changed = load()
@@ -416,8 +621,10 @@ with tempfile.TemporaryDirectory(prefix='loop-mocks-') as tmp:
     assert event_count('github-edit') == before
     assert 'JIRA: ENG-' in load()['comments']['500'][0]['body']
     assert 'JIRA: ENG-' not in load()['github']['500']['body']
-    (repo/'.loop/spec.md').write_text('A new approved spec.' + chr(10))
-    loop('gate-pass','1','--spec-file','.loop/spec.md')
+    (repo/'.loop/spec.md').write_text(design_spec('A new approved spec.'))
+    assert 'invalid design review' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+    write_design_review(repo)
+    loop(*gate_one,'--review-file',str(design_review))
     assert 'gate 2: STALE' in loop('where',ok=False).stdout
     print('PASS reviewed issue bytes, exact child IDs, append-only links, and stale approval checks')
 
@@ -435,8 +642,13 @@ Operators need to export their reports.
 ## Technical spec
 ### Architecture decision
 | Seam added | Report export service |
+| Composes by | The exporter wraps the existing file store |
+| Call sites touched | One route invokes the exporter |
 | Invariant and owner | One file per request, owned by the exporter |
 | Input validation | The service validates the report ID |
+| Rejected | A new generic repository, because it has one caller |
+| Fits because | Existing exports use the same file store |
+| Costs | The export depends on the store contract |
 ### Data models
 No changes.
 ### Interfaces
@@ -458,12 +670,54 @@ sequenceDiagram
     draft.write_text(template)
     analyze = ('analyze','--body-file',str(draft),'--require-plan-evidence','--json')
     assert not json.loads(loop(*analyze).stdout)['findings']
+
+    legacy_architecture = template.split('### Architecture decision\n', 1)[1].split('### Data models\n', 1)[0]
+    prose_architecture = f'''#### How a request flows
+The route sends the request to the existing exporter.
+For example, an operator requests a CSV file.
+#### How errors are handled
+The exporter checks its inputs before writing.
+For example, an empty report returns an error.
+#### Where the output goes
+The file store saves the rendered CSV.
+{fence}python
+store.write("report.csv", data)
+{fence}
+'''
+    prose_template = template.replace(legacy_architecture, prose_architecture, 1)
+    draft.write_text(prose_template)
+    assert not json.loads(loop(*analyze).stdout)['findings']
+    for example in ('Example:', 'Examples:', 'e.g.,'):
+        draft.write_text(prose_template.replace('For example,', example, 1))
+        assert not json.loads(loop(*analyze).stdout)['findings']
+    heading_example = prose_template.replace('#### How a request flows', '#### Example: How a request flows')
+    draft.write_text(heading_example.replace('For example, an operator requests a CSV file.',
+                                             'An operator requests a CSV file.'))
+    assert not json.loads(loop(*analyze).stdout)['findings']
+
+    draft.write_text(prose_template.replace('For example, an empty report returns an error.\n', ''))
+    findings = json.loads(loop(*analyze,ok=False).stdout)['findings']
+    assert any(item['check'] == 'architecture' and 'How errors are handled' in item['message']
+               for item in findings)
+    draft.write_text(prose_template.replace('The file store saves the rendered CSV.\n', ''))
+    findings = json.loads(loop(*analyze,ok=False).stdout)['findings']
+    assert any(item['check'] == 'architecture' and 'Where the output goes' in item['message']
+               and 'explanation' in item['message'] for item in findings)
+
+    short_prose = 'The exporter uses the existing store. For example, it writes a CSV file.\n'
+    draft.write_text(template.replace(legacy_architecture, short_prose, 1))
+    assert not json.loads(loop(*analyze).stdout)['findings']
+    draft.write_text(template.replace(legacy_architecture, 'The exporter uses the existing store.\n', 1))
+    assert any(item['check'] == 'architecture' for item in json.loads(loop(*analyze,ok=False).stdout)['findings'])
+    print('PASS the analyzer accepts prose examples and retains the legacy table')
+
     malformed = (template.replace('Operators need to export their reports.', '')
                  .replace('- Export reports as CSV.', '')
                  .replace('- A failed export creates no file.', '')
                  .replace('| Seam added | Report export service |', '')
                  .replace('| Invariant and owner | One file per request, owned by the exporter |', '')
                  .replace('| Input validation | The service validates the report ID |', '')
+                 .replace('| Rejected | A new generic repository, because it has one caller |', '')
                  .replace('  then the app shows an error and creates no file.', '')
                  .replace('sequenceDiagram', 'sequenceDiagram is not a valid opening'))
     draft.write_text(malformed)

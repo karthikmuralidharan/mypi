@@ -4,7 +4,6 @@
 agent-browser
 atlassian-rest-cli
 ce-rigor
-eng-loop-jira-gh-sync-tooling
 graphify
 shared:loop
 rebuild-pi-native-modules

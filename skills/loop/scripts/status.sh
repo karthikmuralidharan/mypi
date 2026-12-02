@@ -32,8 +32,14 @@ if [ "$(state_read '.gate1.approved' false "$branch")" != true ]; then
 elif hash="$(approved_spec_hash "$branch" 2>/dev/null)"; then
     report_gate 1
     echo "approved spec: $(state_read '.gate1.specFile' '' "$branch") ($hash)"
+    review_file="$(state_read '.gate1.reviewFile' '' "$branch")"
+    if [ -n "$review_file" ]; then
+        echo "design review: $review_file ($(state_read '.gate1.reviewHash' '' "$branch"))"
+    else
+        echo "design review: not recorded (legacy approval)"
+    fi
 else
-    echo "gate 1: STALE -- approved spec changed or is missing"
+    echo "gate 1: STALE -- approved spec or design review changed or is missing"
     drift=1
 fi
 if [ "$(state_read '.gate2.approved' false "$branch")" != true ]; then

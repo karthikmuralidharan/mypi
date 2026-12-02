@@ -41,7 +41,8 @@ head="$(jq -er '.headRefOid' <<<"$pr_data")"
 pr_matches_run "$binding" "$branch" "$ticket" "$head" "$pr_data" ||
     die "PR #$pr does not match the recorded PR identity and issue scope"
 [ "$(git rev-parse HEAD)" = "$head" ] || die "local HEAD differs from PR #$pr head $head"
-evidence="$(evidence_identity "$branch" "$head" "$run")"
+base="$(pr_merge_base "$head" "$pr_data")" || die "cannot determine the PR merge base; fetch its current commits"
+evidence="$(evidence_identity "$branch" "$head" "$run" "$base")"
 
 if [ "$no_ci" = false ]; then
     gh pr checks "$pr" --repo "$repo" --watch --interval 10 ||
